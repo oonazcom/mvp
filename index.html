@@ -485,7 +485,7 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
     S.loadTok++;
     v.pause();v.removeAttribute('src');try{v.load()}catch(e){}
     if(S.url){URL.revokeObjectURL(S.url);S.url=null}
-    S.pos=-1;$('idle').hidden=false;$('nowT').textContent='재생 중인 곡 없음';$('nowA').textContent=' ';
+    S.pos=-1;$('idle').hidden=false;$('nowT').textContent='재생 중인 곡 없음';$('nowA').textContent=' ';
     $('cur').textContent='0:00';$('dur').textContent='0:00';seek.value=0;paintSeek();setPlayIcon(false);
   }
   async function load(pos,autoplay,startAt,isRetry){
@@ -496,7 +496,7 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
     S.lastTime=startAt||0;if(autoplay)S.wantPlay=true;
     $('idle').hidden=true;
     $('nowT').textContent=t.title;
-    $('nowA').textContent=t.artist||' ';
+    $('nowA').textContent=t.artist||' ';
     $('resume').hidden=true;
     seek.value=0;paintSeek();
     renderList();
