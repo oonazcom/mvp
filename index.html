@@ -102,6 +102,14 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
 .danger{border:1px solid var(--warn);color:var(--warn);border-radius:8px;padding:7px 12px;font-size:13px;font-weight:500}
 .danger.arm{background:var(--warn);color:var(--accent-ink)}
 
+.grps{display:flex;gap:5px;margin-top:12px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.grps::-webkit-scrollbar{display:none}
+.grp{flex:0 0 auto;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:7px 11px;font-size:13px;font-weight:500;white-space:nowrap}
+.grp b{font-family:var(--f-mono);font-weight:500;font-size:11px;color:var(--muted);margin-left:4px;font-variant-numeric:tabular-nums}
+.grp.on{background:var(--accent-text);border-color:var(--accent-text);color:var(--panel)}
+.grp.on b{color:var(--panel)}
+.grp.un{border-style:dashed}
+.grp:disabled{opacity:.4;cursor:default}
 .search{position:relative;margin-top:12px}
 .search input{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:inherit;color:var(--fg)}
 .search input::placeholder{color:var(--muted)}
@@ -197,6 +205,7 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
   </div>
 
   <div id="libWrap" hidden>
+    <div class="grps" id="grps" role="group" aria-label="곡 분위기 그룹" hidden></div>
     <div class="search"><input id="q" type="search" placeholder="가수·곡 제목 검색" autocomplete="off"></div>
     <ol class="list" id="list"></ol>
   </div>
@@ -220,9 +229,36 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
   try{saved=JSON.parse(localStorage.getItem(KEY)||'{}')||{}}catch(e){saved={}}
   S.shuffle=(saved.v===2&&typeof saved.shuffle==='boolean')?saved.shuffle:true;
   if(['off','all','one'].includes(saved.repeat))S.repeat=saved.repeat;
+
+  // ---------- mood groups (groups.json next to this page: 빠른/중간/느린, anything not listed = 미분류) ----------
+  const GKEY='mvplayer.groups';
+  const GRPS=['all','F','M','S','U'];
+  const GLABEL={all:'전체',F:'빠른',M:'중간',S:'느린',U:'미분류'};
+  S.grp=GRPS.includes(saved.grp)?saved.grp:'all';
+  S.gmap=null;
+  // match by file name only: same name on laptop and iPhone; ignore extension, letter case and é-style character forms
+  const gkey=n=>String(n).normalize('NFC').replace(/\.[^.]+$/,'').trim().toLowerCase();
+  const groupOf=t=>(S.gmap&&S.gmap.get(t.gk))||'U';
+  const inGrp=t=>S.grp==='all'||!S.gmap||groupOf(t)===S.grp;
+  function applyGroups(data){
+    if(!data||!data.groups)return false;
+    const m=new Map();
+    for(const g of ['F','M','S'])for(const n of (data.groups[g]||[]))m.set(gkey(n),g);
+    S.gmap=m;return true;
+  }
+  async function loadGroups(){
+    let data=null;
+    try{
+      const r=await Promise.race([fetch('groups.json?t='+Date.now(),{cache:'no-store'}),new Promise((_,j)=>setTimeout(()=>j(new Error('timeout')),5000))]);
+      if(r.ok){data=await r.json();try{localStorage.setItem(GKEY,JSON.stringify(data))}catch(e){}}
+    }catch(e){}
+    if(!data){try{data=JSON.parse(localStorage.getItem(GKEY)||'null')}catch(e){data=null}} // offline: use the last list we saw
+    applyGroups(data);
+  }
+
   function save(extra){
     const t=cur();
-    const data={v:2,shuffle:S.shuffle,repeat:S.repeat,
+    const data={v:2,shuffle:S.shuffle,repeat:S.repeat,grp:S.grp,
       name:t?t.name:saved.name, time:t?Math.floor(v.currentTime||0):saved.time};
     Object.assign(data,extra||{});
     saved=data;
@@ -275,15 +311,16 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
   function toast(msg,ms=2500){const t=$('toast');t.textContent=msg;t.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>t.hidden=true,ms)}
   function makeTrack(name,size,file,isSaved){
     const p=parseName(name);
-    return {id:name+'|'+size,name,size,file:file||null,saved:!!isSaved,artist:p.artist,title:p.title,ext:ext(name),key:(p.artist+' '+p.title+' '+name).toLowerCase()};
+    return {id:name+'|'+size,name,size,file:file||null,saved:!!isSaved,artist:p.artist,title:p.title,ext:ext(name),gk:gkey(name),key:(p.artist+' '+p.title+' '+name).toLowerCase()};
   }
 
   // ---------- library ----------
   function refreshLibrary(keep){
     S.tracks.sort((a,b)=>a.name.localeCompare(b.name,'ko',{numeric:true}));
     S.tracks.forEach((t,i)=>t.no=i+1);
+    fixGroup();
     buildOrder(keep);
-    renderStat();renderList();
+    renderStat();renderGroups();renderList();
     $('empty').hidden=S.tracks.length>0;
     $('libWrap').hidden=S.tracks.length===0;
     $('editBtn').hidden=S.tracks.length===0;
@@ -335,14 +372,48 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
     updateUsage();
   }
   function buildOrder(keep){
-    const idx=S.tracks.map((_,i)=>i);
+    const has=!!keep&&S.tracks.includes(keep);
+    const idx=S.tracks.map((_,i)=>i).filter(i=>inGrp(S.tracks[i])); // only the chosen group gets played
     if(S.shuffle){
       for(let i=idx.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[idx[i],idx[j]]=[idx[j],idx[i]]}
-      if(keep&&S.tracks.includes(keep)){const k=S.tracks.indexOf(keep);idx.splice(idx.indexOf(k),1);idx.unshift(k)}
+    }
+    if(has){ // the song on screen stays first; if it belongs to another group it plays out, then the group takes over
+      const k=S.tracks.indexOf(keep),j=idx.indexOf(k);
+      if(S.shuffle||j<0){if(j>=0)idx.splice(j,1);idx.unshift(k)}
     }
     S.order=idx;
-    S.pos=keep&&S.tracks.includes(keep)?S.order.indexOf(S.tracks.indexOf(keep)):-1;
+    S.pos=has?S.order.indexOf(S.tracks.indexOf(keep)):-1;
   }
+  function groupCounts(){
+    const c={all:S.tracks.length,F:0,M:0,S:0,U:0};
+    for(const t of S.tracks)c[groupOf(t)]++;
+    return c;
+  }
+  function fixGroup(){ // chosen group has no songs left (e.g. 미분류 after the list was updated): fall back to 전체
+    if(!S.gmap){S.grp='all';return}
+    if(S.grp!=='all'&&S.tracks.length&&!groupCounts()[S.grp])S.grp='all';
+  }
+  function renderGroups(){
+    const box=$('grps');
+    if(!S.gmap||!S.tracks.length){box.hidden=true;return}
+    const c=groupCounts();
+    box.hidden=false;
+    box.innerHTML=GRPS.filter(g=>g!=='U'||c.U>0).map(g=>
+      `<button class="grp${g===S.grp?' on':''}${g==='U'?' un':''}" type="button" data-g="${g}" aria-pressed="${g===S.grp}"${c[g]?'':' disabled'}>${GLABEL[g]}<b>${c[g]}</b></button>`
+    ).join('');
+  }
+  function setGroup(g){
+    if(g===S.grp)return;
+    S.grp=g;
+    const c=cur();
+    if(c&&!inGrp(c)){ // switching mood: start the new group right away
+      buildOrder(null);
+      if(S.order.length)load(0,!v.paused);else stopPlayback();
+    }else buildOrder(c);
+    renderGroups();renderList();save();
+    toast(g==='all'?'전체 곡 재생':`${GLABEL[g]} 곡만 재생`,1200);
+  }
+  $('grps').addEventListener('click',e=>{const b=e.target.closest('[data-g]');if(b&&!b.disabled)setGroup(b.dataset.g)});
   function renderStat(){
     const bytes=S.tracks.reduce((a,t)=>a+t.size,0);
     $('stat').textContent=S.tracks.length?`${S.tracks.length}곡 · ${gbmb(bytes)}`:'0곡';
@@ -350,14 +421,15 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
   function renderList(){
     const q=$('q').value.trim().toLowerCase();
     const c=cur();
-    const rows=S.tracks.filter(t=>!q||t.key.includes(q)).map(t=>{
+    const rows=S.tracks.filter(t=>inGrp(t)&&(!q||t.key.includes(q))).map(t=>{
       const i=S.tracks.indexOf(t);
       const bad=!['mp4','m4v','mov'].includes(t.ext)?`<span class="chip">${esc(t.ext.toUpperCase())}</span>`:'';
       const tmp=(!t.saved&&db)?`<span class="chip tmp">${S.queue.includes(t)?'저장 대기':'임시'}</span>`:'';
       const right=S.edit?`<button class="del" type="button" data-del="${i}" aria-label="삭제">✕</button>`:`<span class="sz">${Math.round(t.size/1048576)}MB</span>`;
       return `<li data-i="${i}" class="${t===c?'cur':''}"><span class="n">${t.no}</span><div class="m"><div class="tt">${esc(t.title)}${bad}${tmp}</div>${t.artist?`<div class="ar">${esc(t.artist)}</div>`:''}</div>${right}</li>`;
     });
-    list.innerHTML=rows.length?rows.join(''):`<li class="listnote" style="display:block;cursor:default">'${esc(q)}' 검색 결과가 없습니다.</li>`;
+    const where=S.grp==='all'?'':`${GLABEL[S.grp]} 그룹에서 `;
+    list.innerHTML=rows.length?rows.join(''):`<li class="listnote" style="display:block;cursor:default">${q?`${where}'${esc(q)}' 검색 결과가 없습니다.`:'이 그룹에 곡이 없습니다.'}</li>`;
   }
   list.addEventListener('click',e=>{
     const d=e.target.closest('[data-del]');
@@ -413,7 +485,7 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
     S.loadTok++;
     v.pause();v.removeAttribute('src');try{v.load()}catch(e){}
     if(S.url){URL.revokeObjectURL(S.url);S.url=null}
-    S.pos=-1;$('idle').hidden=false;$('nowT').textContent='재생 중인 곡 없음';$('nowA').textContent=' ';
+    S.pos=-1;$('idle').hidden=false;$('nowT').textContent='재생 중인 곡 없음';$('nowA').textContent=' ';
     $('cur').textContent='0:00';$('dur').textContent='0:00';seek.value=0;paintSeek();setPlayIcon(false);
   }
   async function load(pos,autoplay,startAt,isRetry){
@@ -424,7 +496,7 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
     S.lastTime=startAt||0;if(autoplay)S.wantPlay=true;
     $('idle').hidden=true;
     $('nowT').textContent=t.title;
-    $('nowA').textContent=t.artist||' ';
+    $('nowA').textContent=t.artist||' ';
     $('resume').hidden=true;
     seek.value=0;paintSeek();
     renderList();
@@ -536,7 +608,7 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
     $('resumeTxt').textContent=`지난번: ${t.title} · ${fmt(saved.time||0)}부터`;
     $('resume').hidden=false;
     $('resumeBtn').onclick=()=>{
-      if(S.shuffle)buildOrder(t);
+      buildOrder(t); // keeps this song first even if it sits outside the chosen group
       load(S.order.indexOf(S.tracks.indexOf(t)),true,saved.time||0);
     };
   }
@@ -544,7 +616,7 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
   // ---------- lock screen / control center ----------
   function mediaMeta(t){
     if(!('mediaSession' in navigator))return;
-    try{navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist||'',album:'나만의 MV'})}catch(e){}
+    try{navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist||'',album:S.grp==='all'?'나만의 MV':`${GLABEL[S.grp]} 곡`})}catch(e){}
   }
   // iPhone shows 10-second skip buttons unless next/previous are registered (and the skip ones cleared) once playback has started
   function bindMedia(){
@@ -580,6 +652,7 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
 
   // ---------- start: restore saved library ----------
   (async()=>{
+    const gp=loadGroups();
     try{
       db=await openDB();
       const metas=await dbAllMeta()||[];
@@ -588,6 +661,7 @@ ol.list{list-style:none;margin:8px 0 0;padding:0}
       db=null;
       toast('이 화면에서는 곡 저장을 쓸 수 없어 이번에만 재생됩니다.',5000);
     }
+    await gp;
     refreshLibrary(null);
     offerResume();
   })();
